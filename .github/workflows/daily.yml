@@ -166,6 +166,7 @@ jobs:
           [ -f data/indicators.json ] && git add -f data/indicators.json
           [ -f data/indicators_history.json ] && git add -f data/indicators_history.json
           [ -f data/verdict_daily.json ] && git add -f data/verdict_daily.json
+          [ -f data/verdict_parts_daily.json ] && git add -f data/verdict_parts_daily.json
           git add -f data/last_run_hour.txt
           git diff --staged --quiet || git commit -m "🤖 자동 업데이트: $(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M KST')"
           git pull --rebase --autostash -X theirs

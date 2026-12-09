@@ -2614,6 +2614,17 @@ def _weighted_index(sigs):
     tw = sum(_CAT_WEIGHT[c] for c in parts)
     return round(100.0 * sum(_CAT_WEIGHT[c] * v for c, v in parts.items()) / tw, 1)
 
+def _category_scores(sigs):
+    """분류(선행/동행/후행)별 가중 평균 점수(-100~+100). 데이터 없는 분류는 제외."""
+    out = {}
+    for cat in _CAT_WEIGHT:
+        pairs = [(_SIG_WEIGHT.get(n, 0), _SIG_SCORE.get(d, 0.0))
+                 for n, d, _x, c in sigs if c == cat and _SIG_WEIGHT.get(n, 0) > 0]
+        den = sum(w for w, _s in pairs)
+        if den > 0:
+            out[cat] = round(100.0 * sum(w * s for w, s in pairs) / den, 1)
+    return out
+
 def analyze(kb, jeonse, auction, csi, kb_fc, supply, krihs, khai,
             trade, cstart, unsold, compl, busan, permit=None, buyer=None):
     sigs = []
@@ -2750,6 +2761,7 @@ def analyze(kb, jeonse, auction, csi, kb_fc, supply, krihs, khai,
     n   = len(sigs)
     idx = _weighted_index(sigs)
     _VERDICT_INDEX["value"] = idx
+    _VERDICT_INDEX["parts"] = _category_scores(sigs)
 
     if n==0 or idx is None: verdict,vc = "데이터 수집 중",  "#546e7a"
     elif idx>=50:   verdict,vc = "상승 우세",   "#c62828"
@@ -2793,6 +2805,7 @@ def build_indicator_summary(kb, permit, jeonse, auction, csi, kb_fc, supply, kri
         "verdict":        verdict,
         "verdict_score":  verdict_score,
         "verdict_index":  _VERDICT_INDEX.get("value"),
+        "verdict_parts":  _VERDICT_INDEX.get("parts"),
         "kb_전국":         safe_float(kb.get("국전체")),
         "kb_서울":         safe_float(kb.get("서울")),
         "kb_수도권":       safe_float(kb.get("수도권")),
@@ -2831,6 +2844,10 @@ def update_history(summary):
         update_verdict_daily(hist)
     except Exception as e:
         print(f"  [일별 점수 저장 오류] {e}")
+    try:
+        update_verdict_parts_daily(hist)
+    except Exception as e:
+        print(f"  [구성 점수 저장 오류] {e}")
     return hist
 
 
@@ -2888,6 +2905,156 @@ def update_verdict_daily(hist):
     save_json(VERDICT_DAILY_FILE, dict(sorted(daily.items())))
     print(f"  [저장] {VERDICT_DAILY_FILE} (일별 {len(daily)}일)")
     return daily
+
+
+VERDICT_PARTS_FILE = os.path.join(DATA_DIR, "verdict_parts_daily.json")
+
+
+def update_verdict_parts_daily(hist):
+    """날짜별 구성 점수(선행·동행·후행, 그날 마지막 값)를 data/verdict_parts_daily.json에 보관한다."""
+    daily = load_json(VERDICT_PARTS_FILE, {})
+    if not isinstance(daily, dict):
+        daily = {}
+    if hist:
+        last = hist[-1]
+        ts = str(last.get("timestamp") or "")
+        parts = last.get("verdict_parts")
+        if len(ts) >= 10 and isinstance(parts, dict) and parts:
+            daily[ts[:10]] = parts
+    save_json(VERDICT_PARTS_FILE, dict(sorted(daily.items())))
+    print(f"  [저장] {VERDICT_PARTS_FILE} (구성 점수 {len(daily)}일)")
+    return daily
+
+
+def verdict_parts_chart_html(parts_daily, weeks=26, days=180):
+    """선행·동행·후행 구성 점수의 추이(주별 마지막 값, 주간 기록이 2주 미만이면 일별)와
+    분류별 현재 점수·종합 점수 기여도를 보여 준다."""
+    cats = (("선행", "#4fc3f7"), ("동행", "#81c784"), ("후행", "#ffb74d"))
+    rows = []
+    for d, p in sorted((parts_daily or {}).items()):
+        try:
+            rows.append((datetime.strptime(d, "%Y-%m-%d").toordinal(), d,
+                         p if isinstance(p, dict) else {}))
+        except Exception:
+            continue
+    base = "구성 점수 추이(선행·동행·후행)"
+    if not rows:
+        return (f'<div class="sec"><div class="stitle">{base}</div>'
+                '<div class="spark-empty">구성 점수 데이터 축적 중</div></div>')
+    first_date = rows[0][1]
+    last_ord = rows[-1][0]
+    rows = [r for r in rows if r[0] > last_ord - days]
+
+    latest = rows[-1][2]
+    tw = sum(_CAT_WEIGHT[c] for c, _ in cats if latest.get(c) is not None)
+    cards = ""
+    for c, col in cats:
+        v = latest.get(c)
+        if v is None or tw <= 0:
+            continue
+        contrib = _CAT_WEIGHT[c] * v / tw
+        cards += (
+            '<div style="background:#132030;border-left:4px solid ' + col + ';'
+            'padding:8px 14px;min-width:150px;border-radius:4px">'
+            f'<div style="font-size:12px;color:#9fb4c7">{c} (비중 {_CAT_WEIGHT[c]}%)</div>'
+            f'<div style="font-size:22px;font-weight:700;color:{col}">{v:+.1f}</div>'
+            f'<div style="font-size:11px;color:#7f93aa">종합 점수 기여 {contrib:+.1f}</div></div>'
+        )
+    cards_html = ('<div style="display:flex;gap:12px;flex-wrap:wrap;margin:8px 0 10px">'
+                  + cards + '</div>') if cards else ""
+
+    weekly = {}
+    for o, d, p in rows:
+        weekly[o - datetime.fromordinal(o).weekday()] = (d, p)
+    items = [weekly[k] for k in sorted(weekly)][-weeks:]
+    gran = "주별"
+    if len(items) < 2:
+        items = [(d, p) for _o, d, p in rows][-60:]
+        gran = "일별"
+    title = f"{base} - {gran} 마지막 값"
+    n = len(items)
+    if n < 2:
+        return (f'<div class="sec"><div class="stitle">{title}</div>{cards_html}'
+                '<div class="spark-empty">추이 데이터 축적 중 (하루 이상 더 쌓이면 그래프가 나타납니다)</div></div>')
+
+    allv = [p.get(c) for _d, p in items for c, _ in cats if p.get(c) is not None]
+    if not allv:
+        return (f'<div class="sec"><div class="stitle">{title}</div>{cards_html}'
+                '<div class="spark-empty">구성 점수 데이터 축적 중</div></div>')
+    lo, hi = min(allv), max(allv)
+    pad = max(8.0, (hi - lo) * 0.2)
+    ymin, ymax = lo - pad, hi + pad
+    if ymax - ymin < 30:
+        mid = (ymin + ymax) / 2
+        ymin, ymax = mid - 15, mid + 15
+    ymin, ymax = max(ymin, -100.0), min(ymax, 100.0)
+    W, H, L, R, T, B = 900, 240, 46, 90, 14, 28
+    pw, ph = W - L - R, H - T - B
+
+    def X(i):
+        return L + (i / (n - 1)) * pw
+
+    def Y(v):
+        return T + (ymax - v) / (ymax - ymin) * ph
+
+    parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" '
+             f'style="max-width:{W}px;display:block">']
+    rng = ymax - ymin
+    step = 5 if rng <= 40 else (10 if rng <= 100 else 20)
+    k = int(ymin // step) + 1
+    while k * step <= ymax:
+        g = k * step
+        y = Y(g)
+        if g == 0:
+            parts.append(f'<line x1="{L}" y1="{y:.1f}" x2="{W - R}" y2="{y:.1f}" '
+                         'stroke="#2a4a70" stroke-width="1" stroke-dasharray="3 3"/>')
+            label = "0"
+        else:
+            parts.append(f'<line x1="{L}" y1="{y:.1f}" x2="{W - R}" y2="{y:.1f}" '
+                         'stroke="#2a4a70" stroke-width="0.6" opacity="0.6"/>')
+            label = f"{g:+d}"
+        parts.append(f'<text x="{L - 6}" y="{y + 4:.1f}" text-anchor="end" '
+                     f'font-size="10" fill="#7f93aa">{label}</text>')
+        k += 1
+
+    ends = []
+    for c, col in cats:
+        pts = [(i, p.get(c)) for i, (_d, p) in enumerate(items) if p.get(c) is not None]
+        if not pts:
+            continue
+        if len(pts) >= 2:
+            poly = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in pts)
+            parts.append(f'<polyline points="{poly}" fill="none" stroke="{col}" '
+                         'stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>')
+        for i, v in pts:
+            parts.append(f'<circle cx="{X(i):.1f}" cy="{Y(v):.1f}" r="3" fill="{col}">'
+                         f'<title>{c} {items[i][0]} {v:+.1f}</title></circle>')
+        li, lv = pts[-1]
+        ends.append([Y(lv), f"{c} {lv:+.1f}", col, X(li)])
+    ends.sort(key=lambda e: e[0])
+    for j in range(1, len(ends)):
+        if ends[j][0] - ends[j - 1][0] < 14:
+            ends[j][0] = ends[j - 1][0] + 14
+    for y, txt, col, x in ends:
+        parts.append(f'<text x="{x + 8:.1f}" y="{y + 4:.1f}" font-size="12" '
+                     f'font-weight="700" fill="{col}">{txt}</text>')
+
+    if n <= 8:
+        marks = list(range(n))
+    else:
+        marks = sorted({0, n // 4, n // 2, (3 * n) // 4, n - 1})
+    for i in marks:
+        anchor = "start" if i == 0 else ("end" if i == n - 1 else "middle")
+        parts.append(f'<text x="{X(i):.1f}" y="{H - 8}" text-anchor="{anchor}" '
+                     f'font-size="11" fill="#7f93aa">{items[i][0][5:]}</text>')
+    parts.append("</svg>")
+
+    note = ('<div style="font-size:11px;color:#7f93aa;margin-top:4px">'
+            '구성 점수 = 분류별 지표 신호의 가중 평균(-100~+100) · '
+            '종합 점수 = 선행 40% + 동행 35% + 후행 25% · '
+            f'기록 시작 {first_date}부터 쌓이는 중 · 세로축은 데이터 범위에 맞춰 확대</div>')
+    return (f'<div class="sec"><div class="stitle">{title}</div>{cards_html}'
+            + "".join(parts) + note + '</div>')
 
 
 def verdict_gauge_html(idx):
@@ -3095,6 +3262,7 @@ def build_html(kb, permit, jeonse, auction, csi, kb_fc, supply, krihs, khai,
     vscore_h = f"{_vidx:+.1f}점" if _vidx is not None else ""
     vgauge_h = verdict_gauge_html(_vidx)
     vchart_h = verdict_chart_html(load_json(VERDICT_DAILY_FILE, {}))
+    vchart_h += verdict_parts_chart_html(load_json(VERDICT_PARTS_FILE, {}))
 
     dir_color = rcolor(kb.get("서울") or kb.get("국전체"))
     wk  = disp(kb.get("연속주수"))
