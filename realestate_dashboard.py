@@ -2768,6 +2768,7 @@ DATA_DIR       = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"
 INDICATORS_FILE = os.path.join(DATA_DIR, "indicators.json")
 HISTORY_FILE    = os.path.join(DATA_DIR, "indicators_history.json")
 HISTORY_MAX_LEN = 500
+VERDICT_DAILY_FILE = os.path.join(DATA_DIR, "verdict_daily.json")
 
 def load_json(path, default):
     try:
@@ -2826,6 +2827,10 @@ def update_history(summary):
         hist = hist[-HISTORY_MAX_LEN:]
     save_json(HISTORY_FILE, hist)
     print(f"  [저장] {HISTORY_FILE} (누적 {len(hist)}건)")
+    try:
+        update_verdict_daily(hist)
+    except Exception as e:
+        print(f"  [일별 점수 저장 오류] {e}")
     return hist
 
 
@@ -2852,6 +2857,185 @@ def sparkline_svg(values, width=180, height=46, color="#4fc3f7"):
             f'<path d="{path_d}" fill="none" stroke="{color}" stroke-width="2" '
             f'stroke-linejoin="round" stroke-linecap="round"/>'
             f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="2.6" fill="{color}"/></svg>')
+
+VERDICT_ZONES = [
+    (50, 100, "rgba(198,40,40,0.18)"),
+    (20, 50, "rgba(239,108,0,0.16)"),
+    (-20, 20, "rgba(46,125,50,0.16)"),
+    (-50, -20, "rgba(66,165,245,0.16)"),
+    (-100, -50, "rgba(21,101,192,0.20)"),
+]
+
+
+def update_verdict_daily(hist):
+    """일별 종합판단 점수(그날 마지막 값)를 data/verdict_daily.json에 보관한다.
+    처음 만들 때는 기존 추이 기록에서 일별 마지막 값으로 채운다."""
+    daily = load_json(VERDICT_DAILY_FILE, {})
+    if not isinstance(daily, dict):
+        daily = {}
+    if not daily:
+        for h in hist:
+            ts = str(h.get("timestamp") or "")
+            v = h.get("verdict_index")
+            if len(ts) >= 10 and v is not None:
+                daily[ts[:10]] = v
+    if hist:
+        last = hist[-1]
+        ts = str(last.get("timestamp") or "")
+        v = last.get("verdict_index")
+        if len(ts) >= 10 and v is not None:
+            daily[ts[:10]] = v
+    save_json(VERDICT_DAILY_FILE, dict(sorted(daily.items())))
+    print(f"  [저장] {VERDICT_DAILY_FILE} (일별 {len(daily)}일)")
+    return daily
+
+
+def verdict_gauge_html(idx):
+    """-100~+100 막대에 판정 구간 색과 현재 위치를 표시한다."""
+    if idx is None:
+        return ""
+    pct = max(0.0, min(100.0, (idx + 100) / 2))
+    segs = [(-100, -50, "#1565c0"), (-50, -20, "#42a5f5"), (-20, 20, "#2e7d32"),
+            (20, 50, "#ef6c00"), (50, 100, "#c62828")]
+    bar = "".join(
+        f'<div style="width:{(hi - lo) / 2}%;background:{c};opacity:.75"></div>'
+        for lo, hi, c in segs
+    )
+    return (
+        '<div style="position:relative;max-width:520px;margin:10px 0 4px">'
+        f'<div style="display:flex;height:10px;border-radius:5px;overflow:hidden">{bar}</div>'
+        f'<div style="position:absolute;top:-4px;left:{pct:.1f}%;width:3px;height:18px;'
+        'background:#fff;border-radius:2px;transform:translateX(-1px)"></div>'
+        '<div style="display:flex;justify-content:space-between;font-size:10px;'
+        'color:#7f93aa;margin-top:3px"><span>-100 하락</span><span>0</span>'
+        '<span>상승 +100</span></div></div>'
+    )
+
+
+def verdict_chart_html(daily, weeks=26, days=180):
+    """주별(월~일) 마지막 종합판단 점수의 최근 days일(최대 weeks주) 추이를
+    판정 구간 색 띠와 함께 그린다. 세로축은 데이터 범위에 맞춰 확대한다."""
+    rows = []
+    for d, v in sorted((daily or {}).items()):
+        try:
+            rows.append((datetime.strptime(d, "%Y-%m-%d").toordinal(), d, float(v)))
+        except Exception:
+            continue
+    if rows:
+        last_ord = rows[-1][0]
+        rows = [r for r in rows if r[0] > last_ord - days]
+
+    weekly = {}
+    for o, d, v in rows:
+        monday = o - datetime.fromordinal(o).weekday()
+        weekly[monday] = (d, v)          # 같은 주에서는 나중 값이 덮어씀(주의 마지막 값)
+    items = [weekly[k] for k in sorted(weekly)][-weeks:]
+    n = len(items)
+
+    title = f"종합 경기 판단 점수 추이 - 주별 마지막 값, 최근 {weeks}주({days}일)"
+    if n < 2:
+        return (f'<div class="sec"><div class="stitle">{title}</div>'
+                '<div class="spark-empty">주간 데이터 축적 중</div></div>')
+
+    vals = [v for _, v in items]
+    lo, hi = min(vals), max(vals)
+    pad = max(6.0, (hi - lo) * 0.4)
+    ymin, ymax = lo - pad, hi + pad
+    if ymax - ymin < 30:
+        mid = (ymin + ymax) / 2
+        ymin, ymax = mid - 15, mid + 15
+    W, H, L, R, T, B = 900, 240, 46, 20, 14, 28
+    pw, ph = W - L - R, H - T - B
+
+    def X(i):
+        return L + (i / (n - 1)) * pw
+
+    def Y(v):
+        return T + (ymax - v) / (ymax - ymin) * ph
+
+    parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" '
+             f'style="max-width:{W}px;display:block">']
+
+    for zlo, zhi, col in VERDICT_ZONES:
+        top, bot = min(zhi, ymax), max(zlo, ymin)
+        if top > bot:
+            parts.append(
+                f'<rect x="{L}" y="{Y(top):.1f}" width="{pw}" '
+                f'height="{Y(bot) - Y(top):.1f}" fill="{col}"/>'
+            )
+
+    bounds = (-50, -20, 0, 20, 50)
+    rng = ymax - ymin
+    step = 5 if rng <= 40 else (10 if rng <= 100 else 20)
+    k = int(ymin // step) + 1
+    while k * step <= ymax:
+        g = k * step
+        if g not in bounds:
+            y = Y(g)
+            parts.append(
+                f'<line x1="{L}" y1="{y:.1f}" x2="{W - R}" y2="{y:.1f}" '
+                'stroke="#2a4a70" stroke-width="0.6" opacity="0.6"/>'
+            )
+            parts.append(
+                f'<text x="{L - 6}" y="{y + 4:.1f}" text-anchor="end" '
+                f'font-size="10" fill="#5f7389">{g:+d}</text>'
+            )
+        k += 1
+    for g in bounds:
+        if ymin <= g <= ymax:
+            y = Y(g)
+            label = "0" if g == 0 else f"{g:+d}"
+            parts.append(
+                f'<line x1="{L}" y1="{y:.1f}" x2="{W - R}" y2="{y:.1f}" '
+                'stroke="#2a4a70" stroke-width="1" stroke-dasharray="3 3"/>'
+            )
+            parts.append(
+                f'<text x="{L - 6}" y="{y + 4:.1f}" text-anchor="end" '
+                f'font-size="11" fill="#7f93aa">{label}</text>'
+            )
+
+    pts = " ".join(f"{X(i):.1f},{Y(v):.1f}" for i, v in enumerate(vals))
+    parts.append(
+        f'<polyline points="{pts}" fill="none" stroke="#4fc3f7" stroke-width="2.2" '
+        'stroke-linejoin="round" stroke-linecap="round"/>'
+    )
+    for i, v in enumerate(vals):
+        parts.append(
+            f'<circle cx="{X(i):.1f}" cy="{Y(v):.1f}" r="3" fill="#4fc3f7">'
+            f'<title>{items[i][0]} 주 마지막 값 {v:+.1f}</title></circle>'
+        )
+        if n <= 12 and i < n - 1:
+            parts.append(
+                f'<text x="{X(i):.1f}" y="{Y(v) - 8:.1f}" text-anchor="middle" '
+                f'font-size="10" fill="#9fb4c7">{v:+.1f}</text>'
+            )
+
+    lx, ly = X(n - 1), Y(vals[-1])
+    parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="4.5" fill="#ffffff"/>')
+    parts.append(
+        f'<text x="{lx - 8:.1f}" y="{ly - 9:.1f}" text-anchor="end" font-size="13" '
+        f'font-weight="700" fill="#ffffff">{vals[-1]:+.1f}</text>'
+    )
+
+    if n <= 8:
+        marks = list(range(n))
+    else:
+        marks = sorted({0, n // 4, n // 2, (3 * n) // 4, n - 1})
+    for i in marks:
+        anchor = "start" if i == 0 else ("end" if i == n - 1 else "middle")
+        parts.append(
+            f'<text x="{X(i):.1f}" y="{H - 8}" text-anchor="{anchor}" '
+            f'font-size="11" fill="#7f93aa">{items[i][0][5:]}</text>'
+        )
+    parts.append("</svg>")
+
+    note = ('<div style="font-size:11px;color:#7f93aa;margin-top:4px">'
+            '색 띠: 판정 구간 (±20 보합 경계, ±50 우세 경계) · '
+            f'주 마지막 값 {n}주 / 일별 기록 {len(rows)}일 · '
+            '세로축은 데이터 범위에 맞춰 확대</div>')
+    return (f'<div class="sec"><div class="stitle">{title}</div>'
+            + "".join(parts) + note + '</div>')
+
 
 def trend_card(title, key, history, color, unit="", fmt="{:+.2f}"):
     vals = [h.get(key) for h in history]
@@ -2907,6 +3091,10 @@ def build_html(kb, permit, jeonse, auction, csi, kb_fc, supply, krihs, khai,
     now   = datetime.now(KST)
     today = now.strftime("%Y년 %m월 %d일")
     upd   = now.strftime("%Y-%m-%d %H:%M KST")
+    _vidx = _VERDICT_INDEX.get("value")
+    vscore_h = f"{_vidx:+.1f}점" if _vidx is not None else ""
+    vgauge_h = verdict_gauge_html(_vidx)
+    vchart_h = verdict_chart_html(load_json(VERDICT_DAILY_FILE, {}))
 
     dir_color = rcolor(kb.get("서울") or kb.get("국전체"))
     wk  = disp(kb.get("연속주수"))
@@ -3005,9 +3193,10 @@ footer{{text-align:center;padding:16px;font-size:12px;color:#607d8b}}
 </div>
 <div class="vbar">
   <div><div class="vlabel">종합 경기 판단</div>
-  <div class="vval">{verdict}</div>
+  <div class="vval">{verdict}<span style="font-size:18px;font-weight:600;color:#9fb6cf;margin-left:10px">{vscore_h}</span></div>{vgauge_h}
   <div class="vsub">수집된 {len(sigs)}개 지표 기반 자동 분석</div></div>
 </div>
+{vchart_h}
 <div class="kbbar">{kb_bar}</div>
 
 <div class="sec">
