@@ -3171,9 +3171,11 @@ def verdict_chart_html(daily, weeks=26, days=180):
             f'<circle cx="{X(i):.1f}" cy="{Y(v):.1f}" r="3" fill="#4fc3f7">'
             f'<title>{items[i][0]} 주 마지막 값 {v:+.1f}</title></circle>'
         )
-        if n <= 12 and i < n - 1:
+        if n <= 12 and i < n - 1:  # label-fix
+            _anc = "start" if i == 0 else "middle"
+            _lx = X(i) + (2 if i == 0 else 0)
             parts.append(
-                f'<text x="{X(i):.1f}" y="{Y(v) - 8:.1f}" text-anchor="middle" '
+                f'<text x="{_lx:.1f}" y="{Y(v) - 8:.1f}" text-anchor="{_anc}" '
                 f'font-size="10" fill="#9fb4c7">{v:+.1f}</text>'
             )
 
