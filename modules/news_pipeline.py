@@ -1,5 +1,7 @@
 # news_pipeline.py
 from datetime import datetime, timedelta
+import re
+from urllib.parse import urlparse
 
 from modules.news_config import (
     KST,
@@ -28,40 +30,70 @@ from modules.news_filter import (
 
 
 _LINK_CACHE = {}
-_LINK_BUDGET = [60]
+_LINK_BUDGET = [100]
 _LINK_FAIL = [0]
+_LINK_STATS = {"시도": 0, "성공": 0, "실패": 0, "예외": 0, "예산초과": 0, "연속실패중단": 0}
+_LINK_MSGS = []
+
+# 같은 분류 안에서 한 출처가 차지할 수 있는 최대 건수(부산경남은 예외)
+CAT_SOURCE_MAX = 2
+
+
+def _clean_src(src):
+    """출처 이름이 URL로 들어온 경우 도메인으로 정리한다."""
+    s = (src or "").strip()
+    if s.lower().startswith(("http://", "https://")):
+        host = urlparse(s).netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        return host or s
+    if re.fullmatch(r"(www\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", s):
+        return s[4:] if s.lower().startswith("www.") else s
+    return s
 
 
 def _resolve_link(link):
     """
     구글뉴스 중간 주소(news.google.com/rss/articles/...)를 언론사 원문 주소로 바꾼다.
-    브리핑에 실리는 기사에만 쓰고, 한 번 실행에 최대 60건까지 시도한다.
+    브리핑에 실리는 기사에만 쓰고, 한 번 실행에 최대 100건까지 시도한다.
     연속 8번 실패하면 더 이상 요청하지 않는다.
     실패하거나 패키지가 없으면 원래 주소를 그대로 돌려준다.
+    성공/실패 사유는 _LINK_STATS, _LINK_MSGS에 모아 실행이 끝날 때 출력한다.
     """
     if "news.google.com/rss/articles" not in link:
         return link
     if link in _LINK_CACHE:
         return _LINK_CACHE[link]
     if _LINK_BUDGET[0] <= 0:
+        _LINK_STATS["예산초과"] += 1
         return link
     _LINK_BUDGET[0] -= 1
+    _LINK_STATS["시도"] += 1
 
     resolved = link
     try:
         from googlenewsdecoder import gnewsdecoder
 
         result = gnewsdecoder(link, interval=1)
-        if result.get("status") and result.get("decoded_url"):
+        # 최신 버전은 "success", 예전 버전은 "status" 키를 쓴다  # linkfix
+        if (result.get("success") or result.get("status")) and result.get("decoded_url"):
             resolved = result["decoded_url"]
             _LINK_FAIL[0] = 0
+            _LINK_STATS["성공"] += 1
         else:
             _LINK_FAIL[0] += 1
-    except Exception:
+            _LINK_STATS["실패"] += 1
+            if len(_LINK_MSGS) < 3:
+                _LINK_MSGS.append(str(result.get("message", ""))[:80])
+    except Exception as e:
         _LINK_FAIL[0] += 1
+        _LINK_STATS["예외"] += 1
+        if len(_LINK_MSGS) < 3:
+            _LINK_MSGS.append(f"{type(e).__name__}: {str(e)[:60]}")
 
-    if _LINK_FAIL[0] >= 8:
+    if _LINK_FAIL[0] >= 8 and _LINK_BUDGET[0] > 0:
         _LINK_BUDGET[0] = 0
+        _LINK_STATS["연속실패중단"] += 1
 
     _LINK_CACHE[link] = resolved
     return resolved
@@ -83,6 +115,7 @@ def get_clean_news():
 
     seen = []
     src_cnt = {}
+    cat_src_cnt = {}
 
     now_kst = datetime.now(KST)
 
@@ -116,6 +149,9 @@ def get_clean_news():
     for pub_dt, title, link, src in all_entries:
 
         total += 1
+        src = _clean_src(src)
+        if "회사소개" in src:
+            continue
 
         if pub_dt is None or (now_kst - pub_dt) > timedelta(hours=24):
             continue
@@ -146,6 +182,9 @@ def get_clean_news():
             if len(results[cat]) >= limit:
                 continue
 
+        if cat != "부산경남" and cat_src_cnt.get((cat, src), 0) >= CAT_SOURCE_MAX:
+            continue
+
         pub_str = pub_dt.strftime("%m/%d %H:%M") if pub_dt else ""
 
         results[cat].append({
@@ -157,6 +196,7 @@ def get_clean_news():
 
         seen.append(title)
         src_cnt[src] = src_cnt.get(src, 0) + 1
+        cat_src_cnt[(cat, src)] = cat_src_cnt.get((cat, src), 0) + 1
 
     saved = sum(len(v) for v in results.values())
 
@@ -167,6 +207,11 @@ def get_clean_news():
 
     for cat in cats:
         print(f"  [{cat}] {len(results[cat])}건")
+
+    print("\n[구글 링크 변환]")
+    print("  " + " | ".join(f"{k} {v}" for k, v in _LINK_STATS.items()))
+    for m in _LINK_MSGS:
+        print(f"  실패 사유 예시: {m}")
 
     print("\n[매체별]")
     for k, v in sorted(src_cnt.items(), key=lambda x: -x[1]):
