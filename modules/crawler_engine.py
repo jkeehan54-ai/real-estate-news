@@ -471,10 +471,10 @@ def _is_busan_article(
 
 
 _PAGE_DT_CACHE = {}
-_PAGE_DT_BUDGET = [45]
+_PAGE_DT_BUDGET = [90]  # busan-dates
 
 
-def _page_pub_dt(link, now_kst=None):
+def _page_pub_dt(link, now_kst=None, title=None):
     """
     기사 본문 페이지에서 입력일을 읽는다.
     읽지 못하면 None을 돌려준다 (현재 시각으로 대체하지 않는다).
@@ -485,6 +485,14 @@ def _page_pub_dt(link, now_kst=None):
 
     if link in _PAGE_DT_CACHE:
         return _PAGE_DT_CACHE[link]
+    if title:
+        # 부동산 기사가 아니면 요청을 쓰지 않는다(어차피 이후 단계에서 버려진다)
+        try:
+            from modules.news_filter import is_estate_related
+            if not is_estate_related(title):
+                return None
+        except Exception:
+            pass
     if _PAGE_DT_BUDGET[0] <= 0:
         return None
     _PAGE_DT_BUDGET[0] -= 1
@@ -599,7 +607,7 @@ def _parse_busan(
         )
 
         if pub_dt is None or pub_dt is now_kst:
-            pub_dt = _page_pub_dt(link, now_kst)
+            pub_dt = _page_pub_dt(link, now_kst, title)
 
         result.append(
             _article(
@@ -771,7 +779,7 @@ def _parse_kookje(
         )
 
         if pub_dt is None or pub_dt is now_kst:
-            pub_dt = _page_pub_dt(link, now_kst)
+            pub_dt = _page_pub_dt(link, now_kst, title)
 
         result.append(
             _article(
@@ -916,7 +924,7 @@ def _parse_naver_land(
         )
 
         if pub_dt is None or pub_dt is now_kst:
-            pub_dt = _page_pub_dt(link, now_kst)
+            pub_dt = _page_pub_dt(link, now_kst, title)
 
         result.append(
             _article(

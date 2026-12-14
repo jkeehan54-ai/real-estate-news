@@ -39,6 +39,24 @@ _LINK_MSGS = []
 CAT_SOURCE_MAX = 2
 
 
+_FUNNEL = {}
+_FUNNEL_SRC = ("부산일보", "국제신문")
+
+
+_FUNNEL_SAMPLES = {}
+
+
+def _fn(src, key, title=None):
+    """부산일보·국제신문 기사가 어느 단계에서 빠지는지 센다(진단용)."""
+    if src in _FUNNEL_SRC:
+        d = _FUNNEL.setdefault(src, {})
+        d[key] = d.get(key, 0) + 1
+        if title and key in ("부동산아님", "분류제외", "중복"):
+            lst = _FUNNEL_SAMPLES.setdefault((src, key), [])
+            if len(lst) < 8:
+                lst.append(title)
+
+
 def _clean_src(src):
     """출처 이름이 URL로 들어온 경우 도메인으로 정리한다."""
     s = (src or "").strip()
@@ -152,37 +170,49 @@ def get_clean_news():
         src = _clean_src(src)
         if "회사소개" in src:
             continue
+        _fn(src, "수집")
 
-        if pub_dt is None or (now_kst - pub_dt) > timedelta(hours=24):
+        if pub_dt is None:
+            _fn(src, "날짜없음")
+            continue
+        if (now_kst - pub_dt) > timedelta(hours=24):
+            _fn(src, "24시간초과")
             continue
 
         if not is_estate_related(title):
             nonre += 1
+            _fn(src, "부동산아님", title)
             continue
 
         if is_duplicate(title, seen):
             dup += 1
+            _fn(src, "중복", title)
             continue
 
         cat = classify(title)
 
         if cat not in results:
+            _fn(src, "분류제외", title)
             continue
 
         if cat == "시장동향" and not is_market_valid(title):
             nonre += 1
+            _fn(src, "시장필터")
             continue
 
         if src in SOURCE_LIMITS:
             if src_cnt.get(src, 0) >= SOURCE_LIMITS[src]:
+                _fn(src, "출처한도")
                 continue
 
         limit = CAT_LIMITS.get(cat)
         if limit is not None:
             if len(results[cat]) >= limit:
+                _fn(src, "분류한도")
                 continue
 
         if cat != "부산경남" and cat_src_cnt.get((cat, src), 0) >= CAT_SOURCE_MAX:
+            _fn(src, "분류별출처상한")
             continue
 
         pub_str = pub_dt.strftime("%m/%d %H:%M") if pub_dt else ""
@@ -195,6 +225,7 @@ def get_clean_news():
         })
 
         seen.append(title)
+        _fn(src, "채택")
         src_cnt[src] = src_cnt.get(src, 0) + 1
         cat_src_cnt[(cat, src)] = cat_src_cnt.get((cat, src), 0) + 1
 
@@ -212,6 +243,16 @@ def get_clean_news():
     print("  " + " | ".join(f"{k} {v}" for k, v in _LINK_STATS.items()))
     for m in _LINK_MSGS:
         print(f"  실패 사유 예시: {m}")
+
+    print("\n[부산 기사 깔때기]")
+    for s in _FUNNEL_SRC:
+        d = _FUNNEL.get(s, {})
+        print(f"  {s}: " + (" | ".join(f"{k} {v}" for k, v in d.items()) or "수집 0"))
+
+    for (s, k), lst in _FUNNEL_SAMPLES.items():
+        print(f"  [{s} {k} 예시]")
+        for ti in lst:
+            print(f"    - {ti[:60]}")
 
     print("\n[매체별]")
     for k, v in sorted(src_cnt.items(), key=lambda x: -x[1]):
