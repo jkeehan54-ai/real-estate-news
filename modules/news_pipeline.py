@@ -51,7 +51,7 @@ def _fn(src, key, title=None):
     if src in _FUNNEL_SRC:
         d = _FUNNEL.setdefault(src, {})
         d[key] = d.get(key, 0) + 1
-        if title and key in ("부동산아님", "분류제외", "중복"):
+        if title and key in ("부동산아님", "분류제외", "중복", "날짜없음"):
             lst = _FUNNEL_SAMPLES.setdefault((src, key), [])
             if len(lst) < 8:
                 lst.append(title)
@@ -168,14 +168,15 @@ def get_clean_news():
 
         total += 1
         src = _clean_src(src)
-        if "회사소개" in src:
+        if any(b in src for b in ("회사소개", "프리미엄콘텐츠", "Investing.com")):
             continue
         _fn(src, "수집")
 
         if pub_dt is None:
-            _fn(src, "날짜없음")
+            _fn(src, "날짜없음", title)
             continue
-        if (now_kst - pub_dt) > timedelta(hours=24):
+        _win = 72 if (src in ("부산일보", "국제신문") and "news.google.com" not in link) else 24
+        if (now_kst - pub_dt) > timedelta(hours=_win):
             _fn(src, "24시간초과")
             continue
 
@@ -190,6 +191,16 @@ def get_clean_news():
             continue
 
         cat = classify(title)
+        # 부산일보·국제신문 섹션에서 직접 수집한 지역 기사는 '부산경남'으로 모은다  # busan-source2
+        # (정책 분류이거나 서울·수도권·전국·대통령·정부·국토부가 제목에 있으면 기존 분류를 따른다)
+        if (
+            cat in results
+            and cat not in ("부산경남", "정책")
+            and src in ("부산일보", "국제신문")
+            and "news.google.com" not in link
+            and not re.search(r"서울|수도권|전국|경기도|인천|대통령|정부|국토부", title)
+        ):
+            cat = "부산경남"
 
         if cat not in results:
             _fn(src, "분류제외", title)

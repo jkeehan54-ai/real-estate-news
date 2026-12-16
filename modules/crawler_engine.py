@@ -691,11 +691,11 @@ def scrape_busan(
 
 KOOKJE_URLS = [
 
-    # news_config.py의 기존 부동산 바로가기
-    "http://www.kookje.co.kr/news2011/asp/sub_main.htm?code=0220",
-
-    # 경제/부동산 관련 목록
+    # 국제신문 경제 > 부동산 섹션 (code=0210)  # busanfix
     "https://www.kookje.co.kr/news2011/asp/list.asp?code=0210",
+
+    # 예전 주소: code=0220 은 '증권/금융/보험' 섹션이라 부동산 기사가 거의 없다
+    "http://www.kookje.co.kr/news2011/asp/sub_main.htm?code=0220",
 
     # 전체 경제 영역 fallback
     "https://www.kookje.co.kr/news2011/asp/list.asp?code=0200",
